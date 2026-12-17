@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#18191C" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <title>SyncVault</title>
+  <title>SyncVault v1.1</title>
   <style>
     :root {
       --bg: #F3F4F6;
@@ -510,7 +510,7 @@
         <button id="pickStorageDirBtn" class="primary">📂 选择数据文件夹</button>
         <button id="pickExportDirBtn">📥 设置长按保存目录</button>
       </div>
-      <div style="font-size:11px;color:var(--text-muted);">提示：安卓禁止选根目录，请先在文件管理器的 Documents 里新建一个专门的文件夹再选它。</div>
+      <div style="font-size:11px;color:var(--text-muted);">绑定真实文件夹后，即使清空 Chrome Cookie 或重装，重新选中此文件夹即可一键恢复所有笔记和图片。</div>
     </div>
 
     <div class="setting-group" style="border:none;">
@@ -523,6 +523,24 @@
     </div>
 
     <button class="primary" id="saveSettingsBtn">保存设置</button>
+    <div style="text-align:center;font-size:11px;color:var(--text-muted);">SyncVault v1.1</div>
+  </div>
+</div>
+
+<!-- 检测到文件夹已有旧数据：恢复确认弹窗 -->
+<div class="modal-backdrop" id="folderRestoreModal">
+  <div class="modal">
+    <div class="modal-title">
+      <span>📂 发现文件夹中的原有数据</span>
+      <button onclick="closeModal('folderRestoreModal')">✕</button>
+    </div>
+    <div id="folderRestoreDesc" style="font-size:13px;color:var(--text-muted);"></div>
+    <div id="folderRestorePreview" class="history-item"></div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <button class="primary" id="restoreFromDiskBtn">📥 从文件夹恢复原有数据（推荐）</button>
+      <button id="mergeDiskBtn">🔀 合并两边项目（保留当前并恢复旧数据）</button>
+      <button class="danger" id="overwriteDiskBtn">⚠️ 忽略旧文件，用当前列表覆盖它</button>
+    </div>
   </div>
 </div>
 
@@ -772,7 +790,6 @@ let state = {
   notes: {},
   blobMeta: {},
   recentAddrs: [],
-  // 真实联机状态
   peerConnected: false,
   peerName: '',
   peerAddr: '',
@@ -817,6 +834,17 @@ async function saveState() {
       await w.close();
     } catch (e) { console.warn('写文件夹索引失败', e); }
   }
+}
+
+async function readIndexFromDir(dirHandle) {
+  try {
+    const fh = await dirHandle.getFileHandle('notes_index.json');
+    const file = await fh.getFile();
+    const txt = await file.text();
+    const parsed = JSON.parse(txt);
+    if (parsed && typeof parsed.notes === 'object') return parsed;
+  } catch {}
+  return null;
 }
 
 async function putLocalBlob(hash, blob, meta) {
@@ -936,7 +964,6 @@ async function connectToPC(rawAddr) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
-    // 先发起 fetch，可靠触发浏览器“本地网络访问权限”弹窗
     const infoRes = await fetch(`${httpBase}/api/info`, { signal: controller.signal });
     clearTimeout(timer);
     if (!infoRes.ok) throw new Error('电脑端响应异常');
@@ -950,11 +977,9 @@ async function connectToPC(rawAddr) {
     state.peerName = info.deviceName || addr;
     state.peerNotes = notesData.notes || {};
 
-    // 记住最近地址
     state.recentAddrs = [addr, ...state.recentAddrs.filter(a => a !== addr)].slice(0, 5);
     await saveState();
 
-    // 建立 WebSocket 实时通道（供电脑端拉取手机笔记状态与附件）
     const ws = new WebSocket(wsUrl);
     state.ws = ws;
     ws.onopen = () => {
@@ -979,7 +1004,6 @@ async function connectToPC(rawAddr) {
           updateConnUI('on', `已连接：${state.peerName} (${state.peerAddr})`);
           renderList();
         } else if (msg.type === 'need_blob' && msg.hash) {
-          // 电脑端手动同步某条手机笔记时，向手机请求缺失附件
           const rawBlob = await getLocalBlob(msg.hash);
           if (rawBlob) {
             const meta = state.blobMeta[msg.hash] || { name: msg.hash };
@@ -1028,7 +1052,6 @@ async function refreshFromPeer() {
   }
 }
 
-// 摄像头扫二维码连接
 let qrStream = null;
 let qrRaf = null;
 async function startQrScan() {
@@ -1146,7 +1169,7 @@ async function init() {
     Object.assign(state, saved);
   } else {
     const now = Date.now();
-    const welcome = `# 欢迎使用 SyncVault\n\n这是手机正式版（支持完全断网离线使用）：\n\n- **设置建议**：首次使用建议点右上角「⚙️ 设置」指定一个手机本地文件夹（例如 \`Documents/SyncVault\`），方便以后随时手动管理或清理。\n- **无线连接**：手机开热点给电脑后，运行电脑端，点上方「📡 连接电脑」扫码即可同步。`;
+    const welcome = `# 欢迎使用 SyncVault\n\n- **防丢提示**：点右上角「⚙️ 设置 -> 📂 选择数据文件夹」，绑定一个本地子文件夹（例如 \`Documents/SyncVault\`）。之后即使清空 Chrome Cookie 或重装，重新选中该文件夹就能一键恢复全部笔记与图片！\n- **无线连接**：手机开热点给电脑后，运行电脑端，点上方「📡 连接电脑」扫码即可同步。`;
     state.notes['欢迎使用'] = {
       title: '欢迎使用',
       content: welcome,
@@ -1825,7 +1848,7 @@ async function clearNonActiveCache() {
   toast(`已彻底清理 ${targets.length} 个非当前正文缓存文件`);
 }
 
-// ================= 9. 事件绑定 =================
+// ================= 9. 事件绑定（含旧文件夹自动检测恢复） =================
 function openModal(id) { $(id).classList.add('open'); }
 window.closeModal = (id) => { $(id).classList.remove('open'); };
 
@@ -1934,17 +1957,72 @@ $('saveSettingsBtn').onclick = async () => {
   toast('设置已保存');
 };
 
+async function applyFolderBinding(dir, mode, diskData) {
+  state.storageDirHandle = dir;
+  await dbSet('kv', 'storageDirHandle', dir);
+
+  if (mode === 'restore' && diskData) {
+    state.deviceName = diskData.deviceName || state.deviceName;
+    state.maxHistory = diskData.maxHistory || state.maxHistory;
+    state.theme = diskData.theme || state.theme;
+    state.notes = diskData.notes || {};
+    state.blobMeta = diskData.blobMeta || {};
+    state.recentAddrs = diskData.recentAddrs || state.recentAddrs;
+    applyTheme(state.theme);
+    $('deviceNameInput').value = state.deviceName;
+    $('maxHistoryInput').value = state.maxHistory;
+    toast(`已从「${dir.name}」恢复 ${Object.keys(state.notes).length} 个项目`);
+  } else if (mode === 'merge' && diskData) {
+    const mergedNotes = { ...(diskData.notes || {}) };
+    for (const [t, n] of Object.entries(state.notes)) {
+      if (!mergedNotes[t] || n.updatedAt >= mergedNotes[t].updatedAt) {
+        mergedNotes[t] = n;
+      }
+    }
+    state.notes = mergedNotes;
+    state.blobMeta = { ...(diskData.blobMeta || {}), ...state.blobMeta };
+    toast(`已合并数据，当前共 ${Object.keys(state.notes).length} 个项目`);
+  } else {
+    toast(`已绑定文件夹：${dir.name}`);
+  }
+
+  await saveState();
+  await refreshStorageUI();
+  await updateStorageStats();
+  renderList();
+  notifyPeerMyNotes();
+}
+
 $('pickStorageDirBtn').onclick = async () => {
   if (typeof window.showDirectoryPicker !== 'function') {
     return alert('当前环境不支持选择真实文件夹。请确保使用安卓最新版 Chrome 且通过 GitHub Pages HTTPS 网址打开！');
   }
   try {
     const dir = await window.showDirectoryPicker({ mode: 'readwrite' });
-    state.storageDirHandle = dir;
-    await dbSet('kv', 'storageDirHandle', dir);
-    await saveState();
-    await refreshStorageUI();
-    toast(`已绑定文件夹：${dir.name}`);
+    const diskData = await readIndexFromDir(dir);
+    if (diskData && Object.keys(diskData.notes || {}).length > 0) {
+      const titles = Object.keys(diskData.notes);
+      $('folderRestoreDesc').textContent = `在文件夹「${dir.name}」里检测到原有的 notes_index.json 数据文件，你想如何处理？`;
+      $('folderRestorePreview').innerHTML = `
+        <div><b>原有设备名：</b>${escHtml(diskData.deviceName || '未知')}</div>
+        <div><b>包含项目 (${titles.length} 项)：</b>${escHtml(titles.slice(0, 6).join('、'))}${titles.length > 6 ? ' 等...' : ''}</div>
+      `;
+      $('restoreFromDiskBtn').onclick = async () => {
+        closeModal('folderRestoreModal');
+        await applyFolderBinding(dir, 'restore', diskData);
+      };
+      $('mergeDiskBtn').onclick = async () => {
+        closeModal('folderRestoreModal');
+        await applyFolderBinding(dir, 'merge', diskData);
+      };
+      $('overwriteDiskBtn').onclick = async () => {
+        closeModal('folderRestoreModal');
+        await applyFolderBinding(dir, 'overwrite', null);
+      };
+      openModal('folderRestoreModal');
+    } else {
+      await applyFolderBinding(dir, 'overwrite', null);
+    }
   } catch (e) {
     if (e.name !== 'AbortError') alert('选择文件夹失败：' + e.message + '\n（注意：安卓系统禁止直接选根目录，请在 Documents 里建个子文件夹再选）');
   }
